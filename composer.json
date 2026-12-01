@@ -1,16 +1,14 @@
 {
   "name": "jovian/venusian-blend2d",
-  "description": "Blend2D framebuffer, rasterization, raycasting and painting drivers for Venusian Topside, through ext-blend2d.",
+  "description": "Blend2D for Venusian Topside: the blend2d drawing engine, through ext-blend2d.",
   "version": "0.11.0",
   "type": "library",
   "keywords": [
     "framework",
     "venusian",
     "topside",
-    "rasterization",
-    "rasterizer",
-    "painting",
-    "thorvg"
+    "engines",
+    "blend2d"
   ],
   "license": "MIT",
   "homepage": "https://venusian.projectsaturnstudios.com/ecosystem/jovian/venusian-blend2d/0.11.x",
@@ -30,7 +28,8 @@
     "venusian/topside": "^0.11.5"
   },
   "require-dev": {
-    "pestphp/pest": "^4"
+    "pestphp/pest": "^4",
+    "venusian/framework": "^0.11.0"
   },
   "autoload": {
     "psr-4": {

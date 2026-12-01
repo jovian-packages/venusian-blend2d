@@ -1,0 +1,203 @@
+<?php
+
+namespace Jovian\Rendering\Blend2D\Engine;
+
+use BLGradientCore;
+use BLLinearGradientValues;
+use BLMatrix2D;
+use BLPathCore;
+use BLRadialGradientValues;
+use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Graphics\Picture;
+use Surface\Contracts\Graphics\PictureReader;
+use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\NutsAndBolts\GradientPaint;
+use Surface\Contracts\NutsAndBolts\GradientSpread;
+use Surface\Contracts\NutsAndBolts\Matrix;
+use Surface\Contracts\NutsAndBolts\Outline;
+use Surface\Contracts\NutsAndBolts\Paint;
+use Surface\Contracts\NutsAndBolts\SolidPaint;
+use Surface\Contracts\NutsAndBolts\StrokeCap;
+use Surface\Contracts\NutsAndBolts\StrokeJoin;
+use Surface\Contracts\NutsAndBolts\StrokeStyle;
+
+/**
+ * Reads one picture into what Blend2D is handed to draw it: an outline is a BLPath filled from the outline's memory
+ * in one call, a color is 0xAARRGGBB not multiplied by its alpha, a gradient is a BLGradient in the shape's own
+ * units, and a matrix is a BLMatrix2D.
+ *
+ * What Blend2D lacks is left out: what is drawn under a clip until that clip's restore, or the picture's end, and a
+ * dashed stroke.
+ */
+class Blend2DCompiler implements PictureReader
+{
+    /** @var list<array{0: Step}> */
+    private array $steps = [];
+
+    /** @var array<string, Capability> */
+    private array $missed = [];
+
+    /** The saves open. */
+    private int $depth = 0;
+
+    /** The save depth the first clip was made at, while what follows it is left out. */
+    private ?int $clipped = null;
+
+    /** Whether a transform was made outside any save(), which must not outlive the picture. */
+    private bool $leaks = false;
+
+    public static function compile(Picture $picture): Blend2DPicture
+    {
+        $compiler = new self();
+        $picture->replay($compiler);
+        $steps = $compiler->leaks ? [[Step::SAVE], ...$compiler->steps, [Step::RESTORE]] : $compiler->steps;
+
+        return new Blend2DPicture($steps, $compiler->missed);
+    }
+
+    public function fill(Outline $outline, Paint $paint, FillRule $rule): void
+    {
+        if ($this->clipped !== null) {
+            return;
+        }
+        $style = self::style($paint);
+        $this->steps[] = [
+            is_int($style) ? Step::FILL_COLOR : Step::FILL_GRADIENT,
+            $rule === FillRule::EVEN_ODD ? BL_FILL_RULE_EVEN_ODD : BL_FILL_RULE_NON_ZERO,
+            self::path($outline),
+            $style,
+        ];
+    }
+
+    public function stroke(Outline $outline, Paint $paint, StrokeStyle $stroke): void
+    {
+        if ($this->clipped !== null) {
+            return;
+        }
+        if ($stroke->dashes() !== []) {
+            $this->miss(Capability::STROKE_DASHES);
+
+            return;
+        }
+        $style = self::style($paint);
+        $this->steps[] = [
+            is_int($style) ? Step::STROKE_COLOR : Step::STROKE_GRADIENT,
+            self::path($outline),
+            $style,
+            $stroke->width(),
+            match ($stroke->cap()) {
+                StrokeCap::BUTT => BL_STROKE_CAP_BUTT,
+                StrokeCap::ROUND => BL_STROKE_CAP_ROUND,
+                StrokeCap::SQUARE => BL_STROKE_CAP_SQUARE,
+            },
+            // MITER_BEVEL is the miter that is cut to a bevel past the limit, which is topside's MITER
+            match ($stroke->join()) {
+                StrokeJoin::MITER => BL_STROKE_JOIN_MITER_BEVEL,
+                StrokeJoin::ROUND => BL_STROKE_JOIN_ROUND,
+                StrokeJoin::BEVEL => BL_STROKE_JOIN_BEVEL,
+            },
+            $stroke->miterLimit(),
+        ];
+    }
+
+    public function save(): void
+    {
+        $this->depth++;
+        if ($this->clipped === null) {
+            $this->steps[] = [Step::SAVE];
+        }
+    }
+
+    public function restore(): void
+    {
+        $this->depth--;
+        if ($this->clipped === null) {
+            $this->steps[] = [Step::RESTORE];
+        } elseif ($this->depth < $this->clipped) {
+            // this restore ends the clip: it closes the save made before the clip
+            $this->clipped = null;
+            $this->steps[] = [Step::RESTORE];
+        }
+    }
+
+    public function transform(Matrix $matrix): void
+    {
+        if ($this->clipped !== null) {
+            return;
+        }
+        $this->leaks = $this->leaks || $this->depth === 0;
+        $this->steps[] = [Step::TRANSFORM, self::matrix($matrix)];
+    }
+
+    public function clip(Outline $outline): void
+    {
+        if ($this->clipped === null) {
+            $this->miss(Capability::CLIP_TO_PATH);
+            $this->clipped = $this->depth;
+        }
+    }
+
+    public static function matrix(Matrix $matrix): BLMatrix2D
+    {
+        return new BLMatrix2D(...$matrix->toArray());
+    }
+
+    private function miss(Capability $capability): void
+    {
+        $this->missed[$capability->value] = $capability;
+    }
+
+    /**
+     * The outline as a BLPath, in one call: ext-blend2d's helper reads the segments where the outline keeps them. The
+     * PathMemory is held until the call returns, and its owner keeps the memory.
+     */
+    private static function path(Outline $outline): BLPathCore
+    {
+        $path = new BLPathCore();
+        bl_path_init($path);
+        $memory = $outline->memory();
+        $result = blphp_path_append_segments($path, $memory->kinds, $memory->segments, $memory->numbers, $memory->count);
+        $result === BL_SUCCESS
+            || throw new EngineException("Blend2D could not take a path of {$memory->segments} segments: result {$result}.");
+
+        return $path;
+    }
+
+    private static function style(Paint $paint): int|BLGradientCore
+    {
+        return $paint instanceof SolidPaint ? self::argb(...$paint->components()) : self::gradient($paint);
+    }
+
+    /**
+     * A BLGradient of the paint's geometry, stops and spread. A radial gradient's two circles share the center: the
+     * outer one has the paint's radius, the focal one none.
+     */
+    private static function gradient(GradientPaint $paint): BLGradientCore
+    {
+        $g = $paint->geometry();
+        [$type, $values] = match ($paint->kind()) {
+            'linear' => [BL_GRADIENT_TYPE_LINEAR, new BLLinearGradientValues($g[0], $g[1], $g[2], $g[3])],
+            'radial' => [BL_GRADIENT_TYPE_RADIAL, new BLRadialGradientValues($g[0], $g[1], $g[0], $g[1], $g[2], 0.0)],
+        };
+        $extend = match ($paint->spread()) {
+            GradientSpread::PAD => BL_EXTEND_MODE_PAD,
+            GradientSpread::REPEAT => BL_EXTEND_MODE_REPEAT,
+            GradientSpread::REFLECT => BL_EXTEND_MODE_REFLECT,
+        };
+        $gradient = new BLGradientCore();
+        bl_gradient_init_as($gradient, $type, $values, $extend, [], 0, null);
+        foreach ($paint->stops() as [$offset, $red, $green, $blue, $alpha]) {
+            bl_gradient_add_stop_rgba32($gradient, $offset, self::argb($red, $green, $blue, $alpha));
+        }
+
+        return $gradient;
+    }
+
+    /** 0xAARRGGBB, not multiplied by its alpha, as Blend2D's rgba32 calls take a color. */
+    private static function argb(float $red, float $green, float $blue, float $alpha): int
+    {
+        return ((int) round($alpha * 255) << 24) | ((int) round($red * 255) << 16)
+            | ((int) round($green * 255) << 8) | (int) round($blue * 255);
+    }
+}

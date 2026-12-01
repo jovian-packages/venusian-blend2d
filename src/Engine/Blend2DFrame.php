@@ -1,0 +1,119 @@
+<?php
+
+namespace Jovian\Rendering\Blend2D\Engine;
+
+use BLImageCore;
+use BLContextCore;
+use BLContextCreateInfo;
+use Surface\Engines\PixelMemory;
+use Surface\Contracts\Engines\Frame;
+use Surface\Contracts\Engines\PixelLayout;
+use Surface\Contracts\Engines\EngineException;
+
+/**
+ * One BL_FORMAT_PRGB32 image: rows of premultiplied B, G, R, A bytes, in memory Blend2D allocates or in memory a
+ * surface lent. Each frame the engine draws is one rendering context on it, ended before the drawing returns, so the
+ * memory is complete whenever it is read. The image and its address stay the same for the frame's life.
+ *
+ * The width and height are pixels, and the scale is how many pixels one drawing unit covers: it is the context's
+ * transform under the whole list.
+ */
+class Blend2DFrame implements Frame
+{
+    private ?BLImageCore $image;
+
+    private ?PixelMemory $memory;
+
+    public function __construct(
+        private readonly BLContextCreateInfo $createInfo,
+        private readonly int $width,
+        private readonly int $height,
+        private readonly float $scale,
+        ?PixelMemory $lent = null,
+    ) {
+        $image = new BLImageCore();
+        if (is_null($lent)) {
+            if ($width < 1 || $height < 1 || bl_image_init_as($image, $width, $height, BL_FORMAT_PRGB32) !== BL_SUCCESS) {
+                throw new EngineException("Blend2D cannot make a {$width}x{$height} frame: each side is 1 to ".BL_RUNTIME_MAX_IMAGE_SIZE.', in memory there is room for.');
+            }
+            $this->image = $image;
+            // a new image holds whatever its memory last held
+            $this->end($this->begin(true));
+
+            $data = null;
+            bl_image_get_data($image, $data);
+            $this->memory = new PixelMemory($data->pixel_data, $width, $height, $data->stride, PixelLayout::BGRA_PREMULTIPLIED, $image);
+
+            return;
+        }
+
+        $address = $lent->address;
+        if (bl_image_init_as_from_data($image, $width, $height, BL_FORMAT_PRGB32, $address, $lent->stride, BL_DATA_ACCESS_RW) !== BL_SUCCESS) {
+            throw new EngineException("Blend2D cannot draw into {$width}x{$height} memory with a stride of {$lent->stride} bytes.");
+        }
+        $this->image = $image;
+        $this->memory = $lent;
+    }
+
+    public function size(): array
+    {
+        return [$this->width, $this->height];
+    }
+
+    public function scale(): float
+    {
+        return $this->scale;
+    }
+
+    public function gives(): array
+    {
+        return [PixelMemory::class];
+    }
+
+    public function give(string $form): PixelMemory
+    {
+        $this->kept();
+        $form === PixelMemory::class || throw EngineException::formNotGiven($form, $this->gives());
+
+        return $this->memory;
+    }
+
+    /** Lets the image go. Its memory lives on only while a PixelMemory that was given holds it, or its lender does. */
+    public function release(): void
+    {
+        if (! is_null($this->image)) {
+            $this->image = null;
+            $this->memory = null;
+        }
+    }
+
+    private function kept(): BLImageCore
+    {
+        return $this->image ?? throw new EngineException('This frame was released.');
+    }
+
+    /**
+     * A rendering context on the image; with $clear, the image cleared to transparent black.
+     *
+     * @throws EngineException When the frame was released.
+     */
+    public function begin(bool $clear): BLContextCore
+    {
+        $context = new BLContextCore();
+        bl_context_init_as($context, $this->kept(), $this->createInfo) === BL_SUCCESS
+            || throw new EngineException('Blend2D cannot start a rendering context on the frame.');
+        if ($clear) {
+            bl_context_clear_all($context);
+        }
+
+        return $context;
+    }
+
+    /** Ends what begin() started, so the memory is complete. */
+    public function end(BLContextCore $context): void
+    {
+        $result = bl_context_end($context);
+        bl_context_destroy($context);
+        $result === BL_SUCCESS || throw new EngineException("Blend2D could not finish the frame: result {$result}.");
+    }
+}

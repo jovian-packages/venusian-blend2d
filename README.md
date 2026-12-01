@@ -1,43 +1,76 @@
 # jovian/venusian-blend2d
 
-[Blend2D](https://blend2d.com) for [Venusian Topside](https://github.com/VenusianPHP/topside), through [ext-blend2d](https://github.com/php-io-extensions/blend2d): a framebuffer, a rasterizer, a painter, a stroker and an image decoder, each Blend2D's own.
+[Blend2D](https://blend2d.com) for Venusian Topside, through [ext-blend2d](https://github.com/php-io-extensions/blend2d): the `blend2d` drawing engine. It reads a draw list and draws it on the CPU, with Blend2D's own calls, into memory Blend2D allocates.
+
+## Requirements
+
+- Linux or macOS, PHP 8.4+.
+- [ext-blend2d](https://github.com/php-io-extensions/blend2d) 0.11, which builds the Blend2D it ships with, with its `blphp_path_append_segments()`.
+- venusian/topside 0.11.
+
+## Install
 
 ```bash
 composer require jovian/venusian-blend2d
 ```
 
-The service provider registers `blend2d` on Velvet's framebuffers, rasterizers and painters, on Topside's strokers, and on Images' decoders. Pick it like any other driver, or let `auto` try it. Without ext-blend2d loaded, the drivers refuse to construct and the decoder is not registered.
+The provider registers `blend2d` on topside's engine manager. Name it in config to make it the default:
 
-## Framebuffer
+```php
+// config/engines.php
+return ['default' => 'blend2d'];
+```
 
-One Blend2D image a frame, in Blend2D's own layout: PRGB32, which lies in memory as B, G, R, A bytes. It takes no other format. Writes go through a Blend2D context; RGBA crosses through Blend2D's pixel converter.
+Its own settings are Blend2D's rendering threads and its JIT, in `config/blend2d.php`:
 
-## Rasterization
+```bash
+php computer vendor:publish --tag=blend2d-config
+```
 
-Paths and curved shapes are Blend2D geometry, filled by Blend2D. Blend2D has one quality, anti-aliased, so a request for hard edges is drawn anti-aliased too. Shadows are handed back to Velvet undrawn.
+## Usage
 
-## Painting
+```php
+use Surface\Contracts\Graphics\Painter;
+use Surface\Engines\FrameRequest;
+use Surface\Engines\OffscreenSurface;
+use Surface\Engines\PixelMemory;
+use Surface\NutsAndBolts\Color;
 
-Velvet's painter with Blend2D's brush. On B, G, R, A memory, `path`, `gradpath`, `polyline`, `ellipse`, `ring`, `roundrect` and `roundring` are drawn by Blend2D in place, gradients with Blend2D's own. Hard edges, clears, shadows, glass, layers, images, glyphs, spans and every other layout are Velvet's painter's.
+$recorder = app('graphics.recorders')->driver();
+$root = $recorder->group()->add($recorder->record(
+    fn (Painter $painter) => $painter->fill(
+        $painter->path()->moveTo(10, 10)->lineTo(90, 10)->lineTo(50, 90)->close(),
+        new Color(1.0, 0.0, 0.0),
+    ),
+));
 
-## Stroking
+$engine = app('engines')->driver('blend2d');
+$frame = $engine->frame(new OffscreenSurface(100, 100));
+$response = $engine->execute(new FrameRequest($frame, [$recorder->list($root)]));
+$response->missed;                               // [] when all of it was drawn
+$memory = $frame->give(PixelMemory::class);      // address, width, height, stride, PixelLayout::BGRA_PREMULTIPLIED
+```
 
-`bl_path_add_stroked_path()` makes the outline; round joins and caps are flattened within 0.1 px. Blend2D 0.21's stroker has no dashes, so a dashed stroke comes back undrawn.
+## Behavior
 
-## Images
+- **Frames.** One `BL_FORMAT_PRGB32` image a frame: rows of premultiplied B, G, R, A bytes at one address for the frame's life. On a surface that lends nothing, Blend2D allocates the memory at the surface's size; on one that lends `PixelMemory` laid out as `PixelLayout::BGRA_PREMULTIPLIED`, at the surface's size, Blend2D draws into that memory at its stride. Any other surface, memory in another layout (both layouts are named), memory of another size, or a stride less than a row (a negative one included) is refused; a stride that is not a multiple of four is taken. A frame's width and height are pixels; the surface's scale is how many pixels one drawing unit covers and applies to the whole request. A frame gives `PixelMemory`; no pixel is ever a PHP value.
+- **Requests.** `execute()` draws a request's lists in order in one rendering context, over what the frame holds when the request says it holds a backdrop and on a cleared frame otherwise (a frame said to hold its last draw is drawn whole), and answers with the frame, the whole of it changed, and what was missed. It draws only into a blend2d frame.
+- **Drawing.** Paths, fill rules, solid colors, linear and radial gradients with every spread, caps, joins, miter limits, save, restore and transforms are Blend2D's own. Gradient stops are interpolated by Blend2D, and two stops at one offset are a hard edge between their colors.
+- **Redraws.** A picture never changes, so the engine reads it once and keeps the `BLPath`s, colors, gradients and matrices it made, for as long as the picture lives. A new picture's paths go from their own memory into `BLPath`s in one call each, whatever their length.
+- **What Blend2D lacks** is left out with all that is inside it, and the rest is drawn:
 
-`blend2d` on Images reads PNG and JPEG with Blend2D's codecs, and writes RGBA or BGRA frames:
+| Capability | Left out |
+|---|---|
+| `CLIP_TO_PATH` | what a picture draws under `clip()` until its restore; a group with a clip |
+| `GROUP_OPACITY` | a group with an opacity below 1 |
+| `STROKE_DASHES` | a dashed stroke |
 
-- **Header:** `bl_image_decoder_read_info()`, without the pixels.
-- **Pixels:** `bl_image_decoder_read_frame()` decodes into a Blend2D image, and `bl_pixel_converter_convert()` writes it into the frame's memory, address to address, at the frame's row stride. A PNG decodes premultiplied and the converter divides it back, so a partial pixel is Blend2D's rounding: red 120 at alpha 126 comes back 119. A JPEG is opaque.
-- **Refusals,** before a byte is written: a frame of another size, a stride shorter than a row, a format Blend2D does not read. A file whose pixels Blend2D cannot read is refused with that reason.
-- BMP and QOI are Blend2D codecs that Images does not name, so they are not claimed. TIFF is not read.
+The response's `missed` names the capabilities it missed, `supports()` answers beforehand, and one `CapabilityMissing` mail (`engine.capability.missing.blend2d`) goes out the first time each is missed, through topside's `RenderingEngineAdapter`.
 
-## Requirements
+## Testing
 
-- PHP 8.4+, [ext-blend2d](https://github.com/php-io-extensions/blend2d) 0.11.
-- venusian/topside 0.11.
+See [.okf/runbooks/testing.md](.okf/runbooks/testing.md). The tests need ext-blend2d.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).
