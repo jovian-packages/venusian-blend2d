@@ -6,8 +6,8 @@ use BLImageCore;
 use BLContextCore;
 use BLContextCreateInfo;
 use Surface\Engines\PixelMemory;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\EngineException;
 
 /**
@@ -29,11 +29,11 @@ class Blend2DFrame implements Frame
         private readonly int $width,
         private readonly int $height,
         private readonly float $scale,
-        ?PixelMemory $lent = null,
+        FormatSpec|PixelMemory $into,
     ) {
         $image = new BLImageCore();
-        if (is_null($lent)) {
-            if ($width < 1 || $height < 1 || bl_image_init_as($image, $width, $height, BL_FORMAT_PRGB32) !== BL_SUCCESS) {
+        if ($into instanceof FormatSpec) {
+            if ($width < 1 || $height < 1 || bl_image_init_as($image, $width, $height, self::blFormat($into)) !== BL_SUCCESS) {
                 throw new EngineException("Blend2D cannot make a {$width}x{$height} frame: each side is 1 to ".BL_RUNTIME_MAX_IMAGE_SIZE.', in memory there is room for.');
             }
             $this->image = $image;
@@ -42,17 +42,31 @@ class Blend2DFrame implements Frame
 
             $data = null;
             bl_image_get_data($image, $data);
-            $this->memory = new PixelMemory($data->pixel_data, $width, $height, $data->stride, PixelLayout::BGRA_PREMULTIPLIED, $image);
+            $this->memory = new PixelMemory($data->pixel_data, $width, $height, $data->stride, $into, $image);
 
             return;
         }
 
-        $address = $lent->address;
-        if (bl_image_init_as_from_data($image, $width, $height, BL_FORMAT_PRGB32, $address, $lent->stride, BL_DATA_ACCESS_RW) !== BL_SUCCESS) {
-            throw new EngineException("Blend2D cannot draw into {$width}x{$height} memory with a stride of {$lent->stride} bytes.");
+        $address = $into->address;
+        if (bl_image_init_as_from_data($image, $width, $height, BL_FORMAT_PRGB32, $address, $into->stride, BL_DATA_ACCESS_RW) !== BL_SUCCESS) {
+            throw new EngineException("Blend2D cannot draw into {$width}x{$height} memory with a stride of {$into->stride} bytes.");
         }
         $this->image = $image;
-        $this->memory = $lent;
+        $this->memory = $into;
+    }
+
+    /**
+     * Blend2D's image format for $format.
+     *
+     * @throws EngineException When Blend2D makes no frame in $format.
+     */
+    private static function blFormat(FormatSpec $format): int
+    {
+        if ($format->equals(FormatSpec::bgra8Premultiplied())) {
+            return BL_FORMAT_PRGB32;
+        }
+
+        throw new EngineException("Blend2D makes no frame in {$format->describe()}.");
     }
 
     public function size(): array

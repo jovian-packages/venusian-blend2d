@@ -7,11 +7,11 @@ use Surface\NutsAndBolts\Color;
 use Surface\Engines\PixelMemory;
 use Surface\NutsAndBolts\Affine;
 use Surface\Engines\FrameRequest;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Engines\OffscreenSurface;
 use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Engines\FrameHolds;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Contracts\Engines\EngineException;
 use Jovian\Rendering\Blend2D\Engine\Blend2DEngine;
@@ -26,7 +26,8 @@ it('gives its memory as premultiplied B, G, R, A rows, at one address for the li
 
     expect($frame->size())->toBe([40, 30])
         ->and($frame->gives())->toBe([PixelMemory::class])
-        ->and([$memory->width, $memory->height, $memory->layout])->toBe([40, 30, PixelLayout::BGRA_PREMULTIPLIED])
+        ->and([$memory->width, $memory->height])->toBe([40, 30])
+        ->and($memory->format->equals(FormatSpec::bgra8Premultiplied()))->toBeTrue()
         ->and($memory->stride)->toBeGreaterThanOrEqual(160)
         ->and($memory->address)->not->toBe(0);
 
@@ -236,18 +237,40 @@ it('draws through the kernel a request that accepts pixel memory', function (): 
         ->and(rgba($frame, 80, 80))->toBe([0, 0, 0, 0]);
 });
 
-it('refuses lent memory in another layout, naming both layouts', function (PixelLayout $layout): void {
-    expect(fn () => engine()->frame(lending(10, 10, [PixelMemory::class => memory(10, 10, layout: $layout)])))
-        ->toThrow(EngineException::class, "The surface lends memory laid out as {$layout->value}; the blend2d engine draws into bgra-premultiplied.");
+it('refuses lent memory in another format, naming both formats', function (string $name, string $words): void {
+    expect(fn () => engine()->frame(lending(10, 10, [PixelMemory::class => memory(10, 10, format: FormatSpec::named($name))])))
+        ->toThrow(EngineException::class, "The surface lends memory in {$words}; the blend2d engine draws into 32-bit rows, BGRA, premultiplied alpha.");
 })->with([
-    'rgba-premultiplied' => [PixelLayout::RGBA_PREMULTIPLIED],
-    'bgra-straight' => [PixelLayout::BGRA_STRAIGHT],
-    'rgba-straight' => [PixelLayout::RGBA_STRAIGHT],
+    'rgba-premultiplied' => ['rgba-premultiplied', '32-bit rows, RGBA, premultiplied alpha'],
+    'bgra-straight' => ['bgra-straight', '32-bit rows, BGRA, straight alpha'],
+    'rgba-straight' => ['rgba-straight', '32-bit rows, RGBA, straight alpha'],
 ]);
+
+it('makes its own frames in the format makes() names', function (): void {
+    $memory = frame(40, 30)->give(PixelMemory::class);
+
+    expect(engine()->makes())->toEqual([FormatSpec::bgra8Premultiplied()])
+        ->and($memory->format->equals(engine()->makes()[0]))->toBeTrue();
+});
+
+it('draws into lent memory in each format draws() names, at the lent address', function (): void {
+    expect(engine()->draws())->toEqual([FormatSpec::bgra8Premultiplied()]);
+
+    foreach (engine()->draws() as $format) {
+        $recorder = recorder();
+        $memory = memory(100, 100, format: $format);
+        $frame = engine()->frame(lending(100, 100, [PixelMemory::class => $memory]));
+        engine()->execute(new FrameRequest($frame, [$recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 10, 10, 30, 30), red())))]));
+
+        expect($frame->give(PixelMemory::class)->address)->toBe($memory->address)
+            ->and(pixelAt($memory, 20, 20))->toBe([255, 0, 0, 255])
+            ->and(pixelAt($memory, 60, 60))->toBe([0, 0, 0, 0]);
+    }
+});
 
 it('refuses a surface that lends nothing it takes, naming what was lent and what it takes', function (): void {
     expect(fn () => engine()->frame(lending(10, 10, [stdClass::class => new stdClass()])))
-        ->toThrow(EngineException::class, 'The blend2d engine takes '.PixelMemory::class.' laid out as bgra-premultiplied. The surface lends: stdClass.');
+        ->toThrow(EngineException::class, 'The blend2d engine takes '.PixelMemory::class.' in 32-bit rows, BGRA, premultiplied alpha. The surface lends: stdClass.');
 });
 
 it('refuses a frame it did not make, naming its class and the engine', function (): void {
@@ -290,4 +313,22 @@ it('draws into a blend2d frame another blend2d engine made', function (): void {
     draw($frame, $recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 10, 10, 90, 90), red()))));
 
     expect(rgba($frame, 50, 50))->toBe([255, 0, 0, 255]);
+});
+
+it('makes a frame of its own in the format the surface asks for, when it makes that format', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::bgra8Premultiplied()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(FormatSpec::bgra8Premultiplied()))->toBeTrue();
+});
+
+it('makes a frame of its own in the first format it makes when the surface asks only for one it does not make', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::rgba8Straight()]));
+
+    expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
+});
+
+it('makes a frame of its own in the first format it makes when the surface asks for none', function (): void {
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, []));
+
+    expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
 });

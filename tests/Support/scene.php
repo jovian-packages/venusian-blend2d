@@ -6,6 +6,7 @@ use Surface\Graphics\DrawList;
 use Surface\NutsAndBolts\Color;
 use Surface\Engines\PixelMemory;
 use Surface\Engines\FrameRequest;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Engines\Frame;
 use Surface\Contracts\Engines\Engine;
 use Surface\Contracts\Graphics\Group;
@@ -13,7 +14,6 @@ use Surface\Engines\OffscreenSurface;
 use Surface\Contracts\Graphics\Painter;
 use Surface\Contracts\Graphics\Recorder;
 use Surface\Contracts\Engines\Capability;
-use Surface\Contracts\Engines\PixelLayout;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
 use Surface\Contracts\NutsAndBolts\PathBuilder;
@@ -63,11 +63,12 @@ function scene(Recorder $recorder, Closure ...$pictures): Group
 
 /**
  * Memory of a Blend2D image of $width by $height, filled with $argb: premultiplied B, G, R, A rows, held by the
- * image. $stride and $layout change what the memory says of itself. A stride wider than a row gets an image wide
- * enough that every row of that stride lies inside it.
+ * image. $stride and $format change what the memory says of itself; $format is premultiplied BGRA when none is
+ * given. A stride wider than a row gets an image wide enough that every row of that stride lies inside it.
  */
-function memory(int $width, int $height, int $argb = 0, ?int $stride = null, PixelLayout $layout = PixelLayout::BGRA_PREMULTIPLIED): PixelMemory
+function memory(int $width, int $height, int $argb = 0, ?int $stride = null, ?FormatSpec $format = null): PixelMemory
 {
+    $format ??= FormatSpec::bgra8Premultiplied();
     $image = new BLImageCore();
     $wide = max($width, intdiv(($stride ?? 0) + 3, 4));
     bl_image_init_as($image, $wide, $height, BL_FORMAT_PRGB32) === BL_SUCCESS
@@ -81,7 +82,7 @@ function memory(int $width, int $height, int $argb = 0, ?int $stride = null, Pix
     $data = null;
     bl_image_get_data($image, $data);
 
-    return new PixelMemory($data->pixel_data, $width, $height, $stride ?? $data->stride, $layout, $image);
+    return new PixelMemory($data->pixel_data, $width, $height, $stride ?? $data->stride, $format, $image);
 }
 
 /**
@@ -114,6 +115,12 @@ function lending(int $width, int $height, array $lends, float $scale = 1.0): Dra
         public function lends(): array
         {
             return array_keys($this->lent);
+        }
+
+        /** A surface that lends memory is not asked which formats a frame of the engine's own is wanted in. */
+        public function formats(): array
+        {
+            throw new LogicException('formats() is read only on a surface that lends nothing.');
         }
 
         public function lend(string $form): object

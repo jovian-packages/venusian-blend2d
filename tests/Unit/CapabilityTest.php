@@ -24,6 +24,7 @@ it('answers for each capability as Blend2D has it', function (): void {
         Capability::GRADIENT_SPREAD,
         Capability::STROKE_MITER_LIMIT,
         Capability::GRADIENT_HARD_STOPS,
+        Capability::GRADIENT_UNLIMITED_STOPS,
     ]);
 });
 
