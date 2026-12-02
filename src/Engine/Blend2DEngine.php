@@ -81,12 +81,13 @@ class Blend2DEngine extends RenderingEngineAdapter
 
     public function makes(): array
     {
-        return [FormatSpec::bgra8Premultiplied()];
+        return [FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Straight()];
     }
 
     /**
-     * On a surface that lends nothing, an image of Blend2D's own at the surface's size. On one that lends PixelMemory
-     * in premultiplied BGRA, at the surface's size, Blend2D draws into that memory, rows of the memory's stride.
+     * On a surface that lends nothing, an image of Blend2D's own at the surface's size, with a converted copy beside it
+     * when the format made is straight RGBA. On one that lends PixelMemory in premultiplied BGRA, at the surface's
+     * size, Blend2D draws into that memory, rows of the memory's stride.
      *
      * @throws EngineException When the surface lends no such memory, memory of another size, or a stride Blend2D
      *     cannot use.

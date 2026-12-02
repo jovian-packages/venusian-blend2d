@@ -152,18 +152,24 @@ function rgba(Frame $frame, int $x, int $y): array
 }
 
 /**
- * One pixel of the memory a frame hands over, read at its address by Blend2D's pixel converter: PRGB32 to PRGB32,
- * four bytes, which lie as B, G, R, A.
+ * One pixel of the memory a frame hands over, read at its address by Blend2D's pixel converter in the memory's own
+ * format, to the same format: premultiplied BGRA memory lies as B, G, R, A, straight RGBA memory as R, G, B, A.
  *
- * @return array{int, int, int, int} red, green, blue, alpha, premultiplied
+ * @return array{int, int, int, int} red, green, blue, alpha, in the memory's own alpha
  */
 function pixelAt(PixelMemory $memory, int $x, int $y): array
 {
     if ($x < 0 || $y < 0 || $x >= $memory->width || $y >= $memory->height) {
         throw new OutOfRangeException("The point {$x}, {$y} is outside a frame of {$memory->width} by {$memory->height}.");
     }
-    $format = new BLFormatInfo();
-    bl_format_info_query($format, BL_FORMAT_PRGB32);
+    if ($memory->format->equals(FormatSpec::bgra8Premultiplied())) {
+        $format = new BLFormatInfo();
+        bl_format_info_query($format, BL_FORMAT_PRGB32);
+    } elseif ($memory->format->equals(FormatSpec::rgba8Straight())) {
+        $format = new BLFormatInfo(32, BL_FORMAT_FLAG_RGBA | BL_FORMAT_FLAG_BYTE_ALIGNED | BL_FORMAT_FLAG_LE, 8, 8, 8, 8, 0, 8, 16, 24);
+    } else {
+        throw new RuntimeException("The suite reads no memory in {$memory->format->describe()}.");
+    }
     $converter = new BLPixelConverterCore();
     bl_pixel_converter_init($converter);
     bl_pixel_converter_create($converter, $format, $format, 0) === BL_SUCCESS
@@ -172,7 +178,9 @@ function pixelAt(PixelMemory $memory, int $x, int $y): array
     $result = bl_pixel_converter_convert($converter, $bytes, 4, $memory->address + $y * $memory->stride + $x * 4, $memory->stride, 1, 1, null);
     $result === BL_SUCCESS || throw new RuntimeException("Blend2D cannot read the pixel: result {$result}.");
 
-    return [ord($bytes[2]), ord($bytes[1]), ord($bytes[0]), ord($bytes[3])];
+    return $memory->format->equals(FormatSpec::rgba8Straight())
+        ? [ord($bytes[0]), ord($bytes[1]), ord($bytes[2]), ord($bytes[3])]
+        : [ord($bytes[2]), ord($bytes[1]), ord($bytes[0]), ord($bytes[3])];
 }
 
 function red(): Color

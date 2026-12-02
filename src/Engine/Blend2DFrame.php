@@ -15,6 +15,9 @@ use Surface\Contracts\Engines\EngineException;
  * surface lent. Each frame the engine draws is one rendering context on it, ended before the drawing returns, so the
  * memory is complete whenever it is read. The image and its address stay the same for the frame's life.
  *
+ * A frame made in a format Blend2D does not draw into keeps that image as it is and a converted copy beside it,
+ * filled whole at the end of each draw: the PixelMemory it gives is the copy, unwritten until the next draw.
+ *
  * The width and height are pixels, and the scale is how many pixels one drawing unit covers: it is the context's
  * transform under the whole list.
  */
@@ -23,6 +26,8 @@ class Blend2DFrame implements Frame
     private ?BLImageCore $image;
 
     private ?PixelMemory $memory;
+
+    private ?Blend2DConverted $converted = null;
 
     public function __construct(
         private readonly BLContextCreateInfo $createInfo,
@@ -37,12 +42,19 @@ class Blend2DFrame implements Frame
                 throw new EngineException("Blend2D cannot make a {$width}x{$height} frame: each side is 1 to ".BL_RUNTIME_MAX_IMAGE_SIZE.', in memory there is room for.');
             }
             $this->image = $image;
+            if (! $into->equals(FormatSpec::bgra8Premultiplied())) {
+                $this->converted = new Blend2DConverted($width, $height, $into);
+            }
             // a new image holds whatever its memory last held
             $this->end($this->begin(true));
 
-            $data = null;
-            bl_image_get_data($image, $data);
-            $this->memory = new PixelMemory($data->pixel_data, $width, $height, $data->stride, $into, $image);
+            if (is_null($this->converted)) {
+                $data = null;
+                bl_image_get_data($image, $data);
+                $this->memory = new PixelMemory($data->pixel_data, $width, $height, $data->stride, $into, $image);
+            } else {
+                $this->memory = new PixelMemory($this->converted->address, $width, $height, $width * 4, $into, $this->converted);
+            }
 
             return;
         }
@@ -56,13 +68,13 @@ class Blend2DFrame implements Frame
     }
 
     /**
-     * Blend2D's image format for $format.
+     * Blend2D's image format for $format: the format it draws in, which a converted copy is filled from.
      *
      * @throws EngineException When Blend2D makes no frame in $format.
      */
     private static function blFormat(FormatSpec $format): int
     {
-        if ($format->equals(FormatSpec::bgra8Premultiplied())) {
+        if ($format->equals(FormatSpec::bgra8Premultiplied()) || $format->equals(FormatSpec::rgba8Straight())) {
             return BL_FORMAT_PRGB32;
         }
 
@@ -92,12 +104,13 @@ class Blend2DFrame implements Frame
         return $this->memory;
     }
 
-    /** Lets the image go. Its memory lives on only while a PixelMemory that was given holds it, or its lender does. */
+    /** Lets the image and any copy go. Each lives on only while a PixelMemory that was given holds it, or its lender does. */
     public function release(): void
     {
         if (! is_null($this->image)) {
             $this->image = null;
             $this->memory = null;
+            $this->converted = null;
         }
     }
 
@@ -123,11 +136,17 @@ class Blend2DFrame implements Frame
         return $context;
     }
 
-    /** Ends what begin() started, so the memory is complete. */
+    /** Ends what begin() started, so the memory is complete, and fills the converted copy when the frame has one. */
     public function end(BLContextCore $context): void
     {
         $result = bl_context_end($context);
         bl_context_destroy($context);
         $result === BL_SUCCESS || throw new EngineException("Blend2D could not finish the frame: result {$result}.");
+
+        if (! is_null($this->converted)) {
+            $data = null;
+            bl_image_get_data($this->kept(), $data);
+            $this->converted->fill($data->pixel_data, $data->stride);
+        }
     }
 }

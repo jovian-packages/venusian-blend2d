@@ -249,7 +249,7 @@ it('refuses lent memory in another format, naming both formats', function (strin
 it('makes its own frames in the format makes() names', function (): void {
     $memory = frame(40, 30)->give(PixelMemory::class);
 
-    expect(engine()->makes())->toEqual([FormatSpec::bgra8Premultiplied()])
+    expect(engine()->makes())->toEqual([FormatSpec::bgra8Premultiplied(), FormatSpec::rgba8Straight()])
         ->and($memory->format->equals(engine()->makes()[0]))->toBeTrue();
 });
 
@@ -322,7 +322,7 @@ it('makes a frame of its own in the format the surface asks for, when it makes t
 });
 
 it('makes a frame of its own in the first format it makes when the surface asks only for one it does not make', function (): void {
-    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::rgba8Straight()]));
+    $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, [FormatSpec::rgba8Premultiplied()]));
 
     expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
 });
@@ -331,4 +331,77 @@ it('makes a frame of its own in the first format it makes when the surface asks 
     $frame = engine()->frame(new OffscreenSurface(10, 10, 1.0, []));
 
     expect($frame->give(PixelMemory::class)->format->equals(engine()->makes()[0]))->toBeTrue();
+});
+
+/** A frame of the engine's own on a surface that asks for straight RGBA. */
+function straight(int $width, int $height): Frame
+{
+    return engine()->frame(new OffscreenSurface($width, $height, 1.0, [FormatSpec::rgba8Straight()]));
+}
+
+it('gives a frame made for a surface asking for straight RGBA as that format, rows of exactly width * 4 bytes', function (): void {
+    $frame = straight(40, 30);
+    $memory = $frame->give(PixelMemory::class);
+    $recorder = recorder();
+    draw($frame, $recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 5, 5, 20, 20), red()))));
+
+    expect($memory->format->equals(FormatSpec::rgba8Straight()))->toBeTrue()
+        ->and($memory->stride)->toBe(160)
+        ->and([$memory->width, $memory->height])->toBe([40, 30])
+        ->and($frame->give(PixelMemory::class)->address)->toBe($memory->address);
+});
+
+it('gives straight RGBA pixels: opaque, see-through unpremultiplied, and transparent', function (): void {
+    $recorder = recorder();
+    $frame = straight(100, 100);
+    draw($frame, $recorder->list(scene(
+        $recorder,
+        fn (Painter $p) => $p->fill(box($p, 10, 10, 40, 40), red()),
+        fn (Painter $p) => $p->fill(box($p, 60, 60, 90, 90), new Color(1.0, 0.0, 0.0, 128 / 255)),
+    )));
+    $memory = $frame->give(PixelMemory::class);
+
+    expect(pixelAt($memory, 25, 25))->toBe([255, 0, 0, 255])
+        ->and(pixelAt($memory, 75, 75))->toBe([255, 0, 0, 128])
+        ->and(pixelAt($memory, 50, 50))->toBe([0, 0, 0, 0]);
+});
+
+it('follows a draw said to hold its last draw in the straight RGBA copy, drawn whole', function (): void {
+    $recorder = recorder();
+    $frame = straight(100, 100);
+    draw($frame, $recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 10, 10, 40, 40), red()))));
+
+    engine()->execute(new FrameRequest($frame, [$recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 60, 60, 90, 90), blue())))], holds: FrameHolds::LAST_DRAW));
+    $memory = $frame->give(PixelMemory::class);
+
+    expect(pixelAt($memory, 25, 25))->toBe([0, 0, 0, 0])
+        ->and(pixelAt($memory, 75, 75))->toBe([0, 0, 255, 255]);
+});
+
+it('draws a backdrop on the premultiplied image, and the straight RGBA copy follows', function (): void {
+    $recorder = recorder();
+    $frame = straight(100, 100);
+    draw($frame, $recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 10, 10, 40, 40), new Color(1.0, 0.0, 0.0, 128 / 255)))));
+
+    engine()->execute((new FrameRequest($frame, [$recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 60, 60, 90, 90), blue())))]))->withBackdrop());
+    $memory = $frame->give(PixelMemory::class);
+
+    expect(pixelAt($memory, 25, 25))->toBe([255, 0, 0, 128])
+        ->and(pixelAt($memory, 75, 75))->toBe([0, 0, 255, 255]);
+});
+
+it('keeps the straight RGBA copy past release() while its memory is held, and lets it go with the memory', function (): void {
+    $recorder = recorder();
+    $frame = straight(100, 100);
+    draw($frame, $recorder->list(scene($recorder, fn (Painter $p) => $p->fill(box($p, 10, 10, 40, 40), red()))));
+    $memory = $frame->give(PixelMemory::class);
+    $owner = WeakReference::create($memory->owner);
+
+    $frame->release();
+
+    expect(pixelAt($memory, 25, 25))->toBe([255, 0, 0, 255]);
+
+    unset($memory);
+
+    expect($owner->get())->toBeNull();
 });

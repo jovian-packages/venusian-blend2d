@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-02
+
+* A frame of its own can be in `FormatSpec::rgba8Straight()`, listed in `makes()` after premultiplied BGRA: Blend2D draws its premultiplied image as before and fills a straight RGBA copy, rows of width × 4, in a byte array it allocates, with its pixel converter after each draw; `Blend2DConverted` holds the array and the converter and owns the `PixelMemory`, so the copy outlives `release()` while held. One whole convert at 1024 × 768 measured 1.02 ms. The suite's `pixelAt()` reads by the memory's own format; the test that asked for a format not made asks for `rgba8Premultiplied()`. FrameTest 38 passed on PHP 8.4 ZTS with topside 42c36fe. [engine](architecture/engine.md)
+
 ## 2026-12-01
 
 * `frame()` on a surface that lends nothing makes its frame in the first of the surface's `formats()` that `makes()` names, else the first of `makes()`, by one private `made()` compared with `equals()`; the frame's `PixelMemory` carries it, and `bl_image_init_as` gets the Blend2D format for it. On lent memory `formats()` is not read: the suite's lending surface throws if it is. 67 passed on PHP 8.4.27 ZTS with topside d688641. [engine](architecture/engine.md)
