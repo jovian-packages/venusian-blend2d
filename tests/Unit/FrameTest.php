@@ -268,9 +268,14 @@ it('draws into lent memory in each format draws() names, at the lent address', f
     }
 });
 
-it('refuses a surface that lends nothing it takes, naming what was lent and what it takes', function (): void {
-    expect(fn () => engine()->frame(lending(10, 10, [stdClass::class => new stdClass()])))
-        ->toThrow(EngineException::class, 'The blend2d engine takes '.PixelMemory::class.' in 32-bit rows, BGRA, premultiplied alpha. The surface lends: stdClass.');
+it('makes a frame of its own in the first format wanted on a surface that lends only a form it does not take', function (): void {
+    $surface = lending(10, 12, [stdClass::class => new stdClass()], formats: [FormatSpec::rgba8Straight(), FormatSpec::bgra8Premultiplied()]);
+    $frame = engine()->frame($surface);
+    $memory = $frame->give(PixelMemory::class);
+
+    expect($frame->size())->toBe([10, 12])
+        ->and($memory->format)->toEqual(FormatSpec::rgba8Straight())
+        ->and($memory->stride)->toBe(40);
 });
 
 it('refuses a frame it did not make, naming its class and the engine', function (): void {

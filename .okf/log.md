@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-03
+
+* `frame()` draws into lent memory when the surface lends `PixelMemory`, and otherwise makes a frame of its own from `formats()`, a surface that lends only other forms included; it no longer refuses one. The refusals of lent memory stay. FrameTest 38 passed on PHP 8.4 ZTS with topside 93f3ab1; taking every lending surface's memory fails the new test. [engine](architecture/engine.md)
+
 ## 2026-12-02
 
 * A frame of its own can be in `FormatSpec::rgba8Straight()`, listed in `makes()` after premultiplied BGRA: Blend2D draws its premultiplied image as before and fills a straight RGBA copy, rows of width × 4, in a byte array it allocates, with its pixel converter after each draw; `Blend2DConverted` holds the array and the converter and owns the `PixelMemory`, so the copy outlives `release()` while held. One whole convert at 1024 × 768 measured 1.02 ms. The suite's `pixelAt()` reads by the memory's own format; the test that asked for a format not made asks for `rgba8Premultiplied()`. FrameTest 38 passed on PHP 8.4 ZTS with topside 42c36fe. [engine](architecture/engine.md)

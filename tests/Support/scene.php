@@ -90,9 +90,9 @@ function memory(int $width, int $height, int $argb = 0, ?int $stride = null, ?Fo
  *
  * @param array<class-string, object> $lends
  */
-function lending(int $width, int $height, array $lends, float $scale = 1.0): DrawingSurface
+function lending(int $width, int $height, array $lends, float $scale = 1.0, array $formats = []): DrawingSurface
 {
-    return new class($width, $height, $lends, $scale) implements DrawingSurface
+    return new class($width, $height, $lends, $scale, $formats) implements DrawingSurface
     {
         /** @param array<class-string, object> $lent */
         public function __construct(
@@ -100,6 +100,7 @@ function lending(int $width, int $height, array $lends, float $scale = 1.0): Dra
             private readonly int $height,
             private readonly array $lent,
             private readonly float $scale,
+            private readonly array $wanted,
         ) {}
 
         public function size(): array
@@ -120,7 +121,11 @@ function lending(int $width, int $height, array $lends, float $scale = 1.0): Dra
         /** A surface that lends memory is not asked which formats a frame of the engine's own is wanted in. */
         public function formats(): array
         {
-            throw new LogicException('formats() is read only on a surface that lends nothing.');
+            if (isset($this->lent[PixelMemory::class])) {
+                throw new LogicException('formats() is not read on a surface that lends memory.');
+            }
+
+            return $this->wanted;
         }
 
         public function lend(string $form): object

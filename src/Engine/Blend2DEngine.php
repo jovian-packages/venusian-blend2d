@@ -85,24 +85,22 @@ class Blend2DEngine extends RenderingEngineAdapter
     }
 
     /**
-     * On a surface that lends nothing, an image of Blend2D's own at the surface's size, with a converted copy beside it
-     * when the format made is straight RGBA. On one that lends PixelMemory in premultiplied BGRA, at the surface's
-     * size, Blend2D draws into that memory, rows of the memory's stride.
+     * On a surface that lends PixelMemory, Blend2D draws into that memory: premultiplied BGRA at the surface's size,
+     * rows of the memory's stride. On any other, one that lends nothing or only forms the engine does not take, an
+     * image of Blend2D's own at the surface's size, with a converted copy beside it when the format made is straight
+     * RGBA.
      *
-     * @throws EngineException When the surface lends no such memory, memory of another size, or a stride Blend2D
+     * @throws EngineException When the memory lent is in another format, of another size, or has a stride Blend2D
      *     cannot use.
      */
     public function frame(DrawingSurface $surface): Blend2DFrame
     {
         [$width, $height] = $surface->size();
-        $lends = $surface->lends();
 
-        if ($lends === []) {
-            $frame = new Blend2DFrame($this->createInfo, $width, $height, $surface->scale(), $this->made($surface));
-        } elseif (in_array(PixelMemory::class, $lends, true)) {
+        if (in_array(PixelMemory::class, $surface->lends(), true)) {
             $frame = new Blend2DFrame($this->createInfo, $width, $height, $surface->scale(), $this->lent($surface));
         } else {
-            throw new EngineException('The blend2d engine takes '.PixelMemory::class.' in '.FormatSpec::bgra8Premultiplied()->describe().'. The surface lends: '.implode(', ', $lends).'.');
+            $frame = new Blend2DFrame($this->createInfo, $width, $height, $surface->scale(), $this->made($surface));
         }
 
         return $frame;
