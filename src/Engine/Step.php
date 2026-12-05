@@ -25,4 +25,10 @@ enum Step
 
     /** BLMatrix2D */
     case TRANSFORM;
+
+    /** GlyphRun, color as 0xAARRGGBB */
+    case GLYPH_MASK_COLOR;
+
+    /** GlyphRun, BLGradient */
+    case GLYPH_MASK_GRADIENT;
 }

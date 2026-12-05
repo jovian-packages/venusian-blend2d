@@ -8,10 +8,13 @@ use BLMatrix2D;
 use BLPathCore;
 use BLRadialGradientValues;
 use Surface\Contracts\Engines\Capability;
+use Surface\Contracts\Engines\EngineCapability;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Graphics\GlyphReader;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Graphics\PictureReader;
 use Surface\Contracts\NutsAndBolts\FillRule;
+use Surface\Contracts\NutsAndBolts\GlyphRun;
 use Surface\Contracts\NutsAndBolts\GradientPaint;
 use Surface\Contracts\NutsAndBolts\GradientSpread;
 use Surface\Contracts\NutsAndBolts\Matrix;
@@ -21,21 +24,23 @@ use Surface\Contracts\NutsAndBolts\SolidPaint;
 use Surface\Contracts\NutsAndBolts\StrokeCap;
 use Surface\Contracts\NutsAndBolts\StrokeJoin;
 use Surface\Contracts\NutsAndBolts\StrokeStyle;
+use Surface\NutsAndBolts\PathMemory;
 
 /**
  * Reads one picture into what Blend2D is handed to draw it: an outline is a BLPath filled from the outline's memory
- * in one call, a color is 0xAARRGGBB not multiplied by its alpha, a gradient is a BLGradient in the shape's own
- * units, and a matrix is a BLMatrix2D.
+ * in one call, a glyph run with outlines becomes one BLPath per fill rule, a glyph run without outlines stays as a
+ * mask step painted at the frame's scale, a color is 0xAARRGGBB not multiplied by its alpha, a gradient is a
+ * BLGradient in the shape's own units, and a matrix is a BLMatrix2D.
  *
  * What Blend2D lacks is left out: what is drawn under a clip until that clip's restore, or the picture's end, and a
  * dashed stroke.
  */
-class Blend2DCompiler implements PictureReader
+class Blend2DCompiler implements PictureReader, GlyphReader
 {
     /** @var list<array{0: Step}> */
     private array $steps = [];
 
-    /** @var array<string, Capability> */
+    /** @var array<string, EngineCapability> */
     private array $missed = [];
 
     /** The saves open. */
@@ -132,10 +137,36 @@ class Blend2DCompiler implements PictureReader
 
     public function clip(Outline $outline): void
     {
-        if ($this->clipped === null) {
+        if (is_null($this->clipped)) {
             $this->miss(Capability::CLIP_TO_PATH);
             $this->clipped = $this->depth;
         }
+    }
+
+    public function glyphs(GlyphRun $run, Paint $paint): void
+    {
+        if (! is_null($this->clipped) || is_null($run->box())) {
+            return;
+        }
+        $nonZero = $run->outline(FillRule::NON_ZERO);
+        $evenOdd = $run->outline(FillRule::EVEN_ODD);
+        $style = self::style($paint);
+        if (! is_null($nonZero) || ! is_null($evenOdd)) {
+            $step = is_int($style) ? Step::FILL_COLOR : Step::FILL_GRADIENT;
+            if (! is_null($nonZero)) {
+                $this->steps[] = [$step, BL_FILL_RULE_NON_ZERO, self::pathMemory($nonZero), $style];
+            }
+            if (! is_null($evenOdd)) {
+                $this->steps[] = [$step, BL_FILL_RULE_EVEN_ODD, self::pathMemory($evenOdd), $style];
+            }
+
+            return;
+        }
+        $this->steps[] = [
+            is_int($style) ? Step::GLYPH_MASK_COLOR : Step::GLYPH_MASK_GRADIENT,
+            $run,
+            $style,
+        ];
     }
 
     public static function matrix(Matrix $matrix): BLMatrix2D
@@ -143,7 +174,7 @@ class Blend2DCompiler implements PictureReader
         return new BLMatrix2D(...$matrix->toArray());
     }
 
-    private function miss(Capability $capability): void
+    private function miss(EngineCapability $capability): void
     {
         $this->missed[$capability->value] = $capability;
     }
@@ -154,9 +185,13 @@ class Blend2DCompiler implements PictureReader
      */
     private static function path(Outline $outline): BLPathCore
     {
+        return self::pathMemory($outline->memory());
+    }
+
+    private static function pathMemory(PathMemory $memory): BLPathCore
+    {
         $path = new BLPathCore();
         bl_path_init($path);
-        $memory = $outline->memory();
         $result = blphp_path_append_segments($path, $memory->kinds, $memory->segments, $memory->numbers, $memory->count);
         $result === BL_SUCCESS
             || throw new EngineException("Blend2D could not take a path of {$memory->segments} segments: result {$result}.");

@@ -11,17 +11,19 @@ use Surface\NutsAndBolts\FormatSpec;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\FrameHolds;
+use Surface\Contracts\Engines\GlyphEngine;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Engines\GlyphCapability;
 
 /**
  * Blend2D as an engine: it draws on the CPU, each instruction as it reads it, into an image of its own or into
  * premultiplied B, G, R, A memory a surface lends. A frame asks the engine for nothing but the settings of its
  * rendering contexts.
  */
-class Blend2DEngine extends RenderingEngineAdapter
+class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine
 {
     private readonly BLContextCreateInfo $createInfo;
 
@@ -56,6 +58,13 @@ class Blend2DEngine extends RenderingEngineAdapter
             Capability::QUADRATIC_SEGMENTS, Capability::GRADIENT_SPREAD, Capability::STROKE_MITER_LIMIT, Capability::GRADIENT_HARD_STOPS,
             Capability::GRADIENT_UNLIMITED_STOPS => true,
             Capability::CLIP_TO_PATH, Capability::GROUP_OPACITY, Capability::STROKE_DASHES => false,
+        };
+    }
+
+    public function supportsGlyphs(GlyphCapability $capability): bool
+    {
+        return match ($capability) {
+            GlyphCapability::RUNS, GlyphCapability::MASKS => true,
         };
     }
 
@@ -121,7 +130,7 @@ class Blend2DEngine extends RenderingEngineAdapter
         }
 
         $context = $frame->begin($request->holds !== FrameHolds::BACKDROP);
-        $walker = new Blend2DWalker($context, $this->kept);
+        $walker = new Blend2DWalker($context, $this->kept, $frame->scale());
         try {
             bl_context_apply_transform_op($context, BL_TRANSFORM_OP_SCALE, [$frame->scale(), $frame->scale()]);
             foreach ($request->lists as $list) {

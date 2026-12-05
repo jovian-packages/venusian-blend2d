@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-05
+
+* Stage 5 typography: `Blend2DEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `Blend2DCompiler` implements `GlyphReader`. Outline runs compile once to `BLPath` (avoiding Blend2D 0.21.3's unimplemented point-matched composite handling in `otglyf.cpp:536` and per-draw outline extraction). Outline-less runs draw through masks: zero-copy `BL_FORMAT_A8` + `bl_context_fill_mask_d_*` when upright with 4-byte-aligned stride (`ext-blend2d/src/manual_data.c:535-538`), and `MaskDepth::FOUR_BYTES` + `BL_COMP_OP_DST_IN` scratch `BL_FORMAT_PRGB32` image when unaligned or transformed, snapping upright translations to whole device pixels and keeping owners alive past `bl_context_end()` for multithreaded draws. 82 passed on PHP 8.4 ZTS; breaking upright snap fails `GlyphsTest`. [engine](architecture/engine.md)
+
 ## 2026-12-03
 
 * `frame()` draws into lent memory when the surface lends `PixelMemory`, and otherwise makes a frame of its own from `formats()`, a surface that lends only other forms included; it no longer refuses one. The refusals of lent memory stay. FrameTest 38 passed on PHP 8.4 ZTS with topside 93f3ab1; taking every lending surface's memory fails the new test. [engine](architecture/engine.md)

@@ -25,11 +25,11 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `Blend2DEngine` | extends topside's `RenderingEngineAdapter`; registered as `blend2d` on topside's `EngineManager`, and `name()` answers that; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
+| `Blend2DEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine`; registered as `blend2d` on topside's `EngineManager`, and `name()` answers that; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
 | `Blend2DFrame` | one `BL_FORMAT_PRGB32` image, of Blend2D's own memory or of lent memory; gives `PixelMemory` in `FormatSpec::bgra8Premultiplied()` at one address for its life, or the straight RGBA copy it keeps beside its own image |
 | `Blend2DConverted` | a frame's straight RGBA copy: a byte array Blend2D allocates and the pixel converter that fills it from the image; the owner of the `PixelMemory` the frame gives for it |
-| `Blend2DWalker` | topside's `SceneReader`: groups, and the steps of each picture |
-| `Blend2DCompiler` | topside's `PictureReader`: one picture into `Blend2DPicture` |
+| `Blend2DWalker` | topside's `SceneReader`: groups, and the steps of each picture, including glyph masks held alive until the context ends |
+| `Blend2DCompiler` | topside's `PictureReader` and `GlyphReader`: one picture into `Blend2DPicture` |
 | `Blend2DPicture`, `Step` | a picture's steps and the capabilities it missed |
 
 # A frame
@@ -55,6 +55,7 @@ A group saves the context around what is under it. A picture saves it only when 
 | caps | `BL_STROKE_CAP_BUTT`, `_ROUND`, `_SQUARE` |
 | joins | `BL_STROKE_JOIN_MITER_BEVEL` (a miter cut to a bevel past the limit), `_ROUND`, `_BEVEL`; `bl_context_set_stroke_miter_limit` |
 | save, restore, transforms | the context's own; `BL_TRANSFORM_OP_TRANSFORM` |
+| glyph runs | outlines compiled once to `BLPath` via `blphp_path_append_segments` (not `bl_context_fill_glyph_run_d`, whose bundled `otglyf.cpp:536` leaves point-matched composite glyphs unimplemented and re-extracts outlines every draw); runs without outlines draw through coverage masks (`BL_FORMAT_A8` with `bl_context_fill_mask_d_*` when upright at a 4-byte-aligned stride, else `MaskDepth::FOUR_BYTES` composited via `BL_COMP_OP_DST_IN` on a scratch `BL_FORMAT_PRGB32` image, snapped to whole device pixels when upright; mask and scratch owners held until after `bl_context_end`) |
 
 An outline's segments are in memory (`Surface\NutsAndBolts\PathMemory`: a kind byte each, then their doubles). Blend2D stores a path another way, one command and one vertex a point with its own command codes, and a close with a vertex, and its C API (`core/path.h`) has no call that takes segments of several kinds at once: `bl_path_poly_to` takes line points only, `bl_path_add_geometry` whole shapes and polylines, and `bl_path_modify_op` hands out the path's memory to be written in C.[^bundled] ext-blend2d's helper writes it there. No segment is a PHP value.
 
