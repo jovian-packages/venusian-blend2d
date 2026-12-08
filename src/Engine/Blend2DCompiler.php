@@ -3,20 +3,28 @@
 namespace Jovian\Rendering\Blend2D\Engine;
 
 use BLGradientCore;
+use BLImageCore;
 use BLLinearGradientValues;
 use BLMatrix2D;
 use BLPathCore;
 use BLRadialGradientValues;
+use BLRect;
+use BLRectI;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\EngineCapability;
+use Surface\Contracts\Images\ImageException;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Engines\ImageCapability;
 use Surface\Contracts\Graphics\GlyphReader;
+use Surface\Contracts\Graphics\ImageReader;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Graphics\PictureReader;
 use Surface\Contracts\NutsAndBolts\FillRule;
 use Surface\Contracts\NutsAndBolts\GlyphRun;
 use Surface\Contracts\NutsAndBolts\GradientPaint;
 use Surface\Contracts\NutsAndBolts\GradientSpread;
+use Surface\Contracts\NutsAndBolts\Image;
+use Surface\Contracts\NutsAndBolts\ImageSampling;
 use Surface\Contracts\NutsAndBolts\Matrix;
 use Surface\Contracts\NutsAndBolts\Outline;
 use Surface\Contracts\NutsAndBolts\Paint;
@@ -24,24 +32,28 @@ use Surface\Contracts\NutsAndBolts\SolidPaint;
 use Surface\Contracts\NutsAndBolts\StrokeCap;
 use Surface\Contracts\NutsAndBolts\StrokeJoin;
 use Surface\Contracts\NutsAndBolts\StrokeStyle;
+use Surface\NutsAndBolts\FormatSpec;
 use Surface\NutsAndBolts\PathMemory;
 
 /**
  * Reads one picture into what Blend2D is handed to draw it: an outline is a BLPath filled from the outline's memory
  * in one call, a glyph run with outlines becomes one BLPath per fill rule, a glyph run without outlines stays as a
- * mask step painted at the frame's scale, a color is 0xAARRGGBB not multiplied by its alpha, a gradient is a
- * BLGradient in the shape's own units, and a matrix is a BLMatrix2D.
+ * mask step painted at the frame's scale, an image is a BLImage over its pixels where they lie, a color is 0xAARRGGBB
+ * not multiplied by its alpha, a gradient is a BLGradient in the shape's own units, and a matrix is a BLMatrix2D.
  *
- * What Blend2D lacks is left out: what is drawn under a clip until that clip's restore, or the picture's end, and a
- * dashed stroke.
+ * What Blend2D lacks is left out: what is drawn under a clip until that clip's restore, or the picture's end, a dashed
+ * stroke, and an image too large for a BLImage.
  */
-class Blend2DCompiler implements PictureReader, GlyphReader
+class Blend2DCompiler implements PictureReader, GlyphReader, ImageReader
 {
     /** @var list<array{0: Step}> */
     private array $steps = [];
 
     /** @var array<string, EngineCapability> */
     private array $missed = [];
+
+    /** @var array<string, ImageException> why each image left out had no pixels, by its message */
+    private array $refused = [];
 
     /** The saves open. */
     private int $depth = 0;
@@ -58,7 +70,7 @@ class Blend2DCompiler implements PictureReader, GlyphReader
         $picture->replay($compiler);
         $steps = $compiler->leaks ? [[Step::SAVE], ...$compiler->steps, [Step::RESTORE]] : $compiler->steps;
 
-        return new Blend2DPicture($steps, $compiler->missed);
+        return new Blend2DPicture($steps, $compiler->missed, $compiler->refused);
     }
 
     public function fill(Outline $outline, Paint $paint, FillRule $rule): void
@@ -166,6 +178,47 @@ class Blend2DCompiler implements PictureReader, GlyphReader
             is_int($style) ? Step::GLYPH_MASK_COLOR : Step::GLYPH_MASK_GRADIENT,
             $run,
             $style,
+        ];
+    }
+
+    public function image(Image $image, float $opacity, ?ImageSampling $sampling, ?array $part): void
+    {
+        if (! is_null($this->clipped)) {
+            return;
+        }
+        try {
+            $pixels = $image->pixels(FormatSpec::bgra8Premultiplied());
+        } catch (ImageException $refused) {
+            $this->refused[$refused->getMessage()] = $refused;
+
+            return;
+        }
+        if (is_null($pixels)) {
+            $this->miss(ImageCapability::IMAGES);
+
+            return;
+        }
+        $wrapped = new BLImageCore();
+        $address = $pixels->address;
+        $result = bl_image_init_as_from_data($wrapped, $pixels->width, $pixels->height, BL_FORMAT_PRGB32, $address, $pixels->stride, BL_DATA_ACCESS_READ);
+        if ($result !== BL_SUCCESS) {
+            $this->miss(ImageCapability::SIZE);
+
+            return;
+        }
+        [, , $width, $height] = $part ?? [0, 0, $pixels->width, $pixels->height];
+        $this->steps[] = [
+            Step::IMAGE,
+            $wrapped,
+            $pixels,
+            new BLRect(0.0, 0.0, $width, $height),
+            is_null($part) ? null : new BLRectI(...$part),
+            $opacity,
+            match ($sampling) {
+                ImageSampling::SMOOTH => BL_PATTERN_QUALITY_BILINEAR,
+                ImageSampling::NEAREST => BL_PATTERN_QUALITY_NEAREST,
+                null => null,
+            },
         ];
     }
 

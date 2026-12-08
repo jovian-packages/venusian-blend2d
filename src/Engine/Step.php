@@ -31,4 +31,7 @@ enum Step
 
     /** GlyphRun, BLGradient */
     case GLYPH_MASK_GRADIENT;
+
+    /** BLImage, its PixelMemory, BLRect at the origin, BLRectI of the part or null, opacity, pattern quality or null */
+    case IMAGE;
 }

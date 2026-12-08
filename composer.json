@@ -1,6 +1,6 @@
 {
   "name": "jovian/venusian-blend2d",
-  "description": "Blend2D for Venusian Topside: the blend2d drawing engine, through ext-blend2d.",
+  "description": "Blend2D for Venusian Topside: the blend2d drawing engine and image decoder, through ext-blend2d.",
   "version": "0.11.0",
   "type": "library",
   "keywords": [

@@ -2,8 +2,10 @@
 
 namespace Jovian\Rendering\Blend2D\Providers;
 
+use Jovian\Rendering\Blend2D\Decoder\Blend2DImageDecoder;
 use Jovian\Rendering\Blend2D\Engine\Blend2DEngine;
 use Surface\Engines\EngineManager;
+use Surface\Images\Decoders\ImageDecoderManager;
 use Voyager\Contracts\Core\FrameworkCore;
 use Voyager\NutsAndBolts\ServiceProvider;
 
@@ -16,6 +18,10 @@ class VenusianBlend2DServiceProvider extends ServiceProvider
                 (int) $app->make('config')->get('blend2d.thread_count', 0),
                 (bool) $app->make('config')->get('blend2d.jit', true),
             ));
+        });
+
+        $this->callAfterResolving('images.decoders', function (ImageDecoderManager $decoders): void {
+            $decoders->extend('blend2d', fn () => new Blend2DImageDecoder());
         });
     }
 

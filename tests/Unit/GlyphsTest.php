@@ -2,11 +2,14 @@
 
 declare(strict_types=1);
 
+use Jovian\Rendering\Blend2D\Engine\Blend2DCompiler;
 use Jovian\Rendering\Blend2D\Engine\Blend2DEngine;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\GlyphCapability;
 use Surface\Contracts\Engines\GlyphEngine;
+use Surface\Contracts\Graphics\GlyphReader;
 use Surface\Contracts\Graphics\Painter;
+use Surface\Contracts\Graphics\PictureReader;
 use Surface\Contracts\NutsAndBolts\FillRule;
 use Surface\Contracts\Typography\MaskDepth;
 use Surface\Engines\FrameRequest;
@@ -15,12 +18,14 @@ use Surface\NutsAndBolts\Affine;
 use Surface\NutsAndBolts\Color;
 use Surface\NutsAndBolts\LinearGradient;
 
-it('implements GlyphEngine and supports runs and masks', function (): void {
+it('implements GlyphEngine, uses a GlyphReader compiler, and supports runs and masks', function (): void {
     $engine = engine();
 
     expect($engine)->toBeInstanceOf(GlyphEngine::class)
         ->and($engine->supportsGlyphs(GlyphCapability::RUNS))->toBeTrue()
-        ->and($engine->supportsGlyphs(GlyphCapability::MASKS))->toBeTrue();
+        ->and($engine->supportsGlyphs(GlyphCapability::MASKS))->toBeTrue()
+        ->and(is_subclass_of(Blend2DCompiler::class, GlyphReader::class))->toBeTrue()
+        ->and(is_subclass_of(Blend2DCompiler::class, PictureReader::class))->toBeTrue();
 });
 
 it('draws TrueType box and quadratic-arch runs through Typography::set(), with solid and gradient paints', function (): void {
@@ -289,4 +294,46 @@ it('draws nothing and misses nothing for an empty glyph run, and leaves out a cl
     } finally {
         @unlink($path);
     }
+});
+
+it('keeps Blend2D mask images on the compiled picture across frames and snaps group translations', function (): void {
+    $aligned = countingRun(bitmapRun(4, 4, left: 0, top: 0));
+    $unaligned = countingRun(bitmapRun(5, 5, left: 0, top: 0));
+    $rotated = countingRun(bitmapRun(8, 4, left: 0, top: 0));
+
+    $recorder = recorder();
+    $pAligned = $recorder->record(fn (Painter $p) => $p->glyphs($aligned, red()));
+    $pUnaligned = $recorder->record(fn (Painter $p) => $p->glyphs($unaligned, blue()));
+    $pRotated = $recorder->record(fn (Painter $p) => $p->transform(Affine::translation(50.0, 20.0)->multiply(Affine::rotation(M_PI / 2.0)))->glyphs($rotated, red()));
+
+    $gAligned = $recorder->group()->setTransform(Affine::translation(15.7, 25.3))->add($pAligned);
+    $gUnaligned = $recorder->group()->setTransform(Affine::translation(10.2, 50.8))->add($pUnaligned);
+    $root = $recorder->group()->add($gAligned)->add($gUnaligned)->add($pRotated);
+
+    $frame = frame(100, 100, 1.0);
+    expect(draw($frame, $recorder->list($root)))->toBe([])
+        ->and($aligned->maskCalls)->toBe(1)
+        ->and($rotated->maskCalls)->toBe(1)
+        ->and(rgba($frame, 16, 25))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 19, 28))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 15, 25))->toBe([0, 0, 0, 0])
+        ->and(rgba($frame, 20, 25))->toBe([0, 0, 0, 0])
+        ->and(rgba($frame, 10, 51))->toBe([0, 0, 255, 255])
+        ->and(rgba($frame, 14, 55))->toBe([0, 0, 255, 255])
+        ->and(rgba($frame, 48, 22))->toBe([255, 0, 0, 255]);
+
+    $unalignedAfterFirst = $unaligned->maskCalls;
+
+    // Move both groups to new fractional offsets and draw again: none of the three runs is asked for its mask again.
+    $gAligned->setTransform(Affine::translation(30.4, 12.6));
+    $gUnaligned->setTransform(Affine::translation(20.7, 60.2));
+    expect(draw($frame, $recorder->list($root)))->toBe([])
+        ->and($aligned->maskCalls)->toBe(1)
+        ->and($unaligned->maskCalls)->toBe($unalignedAfterFirst)
+        ->and($rotated->maskCalls)->toBe(1)
+        ->and(rgba($frame, 30, 13))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 33, 16))->toBe([255, 0, 0, 255])
+        ->and(rgba($frame, 29, 13))->toBe([0, 0, 0, 0])
+        ->and(rgba($frame, 21, 60))->toBe([0, 0, 255, 255])
+        ->and(rgba($frame, 25, 64))->toBe([0, 0, 255, 255]);
 });

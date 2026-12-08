@@ -5,21 +5,17 @@ namespace Jovian\Rendering\Blend2D\Engine;
 use BLContextCore;
 use BLContextCookie;
 use BLGradientCore;
-use BLImageCore;
 use BLMatrix2D;
-use BLPatternCore;
 use BLPoint;
 use BLPointI;
 use BLRect;
-use BLRectI;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\EngineCapability;
-use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Images\ImageException;
 use Surface\Contracts\Graphics\Group;
 use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Graphics\SceneReader;
 use Surface\Contracts\NutsAndBolts\GlyphRun;
-use Surface\Contracts\Typography\MaskDepth;
 use WeakMap;
 
 /**
@@ -34,13 +30,16 @@ class Blend2DWalker implements SceneReader
     /** @var array<string, EngineCapability> */
     private array $missed = [];
 
+    /** @var list<ImageException> */
+    private array $refused = [];
+
     /** How many groups deep the walk is inside a group that is left out; 0 while drawing. */
     private int $leftOut = 0;
 
     /** @var list<BLContextCookie> the cookie of each save waiting for its restore */
     private array $cookies = [];
 
-    /** @var list<object> glyph masks, wrapped images and scratch images kept alive until bl_context_end() returns */
+    /** @var list<object> glyph masks, images, their pixels and gradients kept alive until bl_context_end() returns */
     private array $held = [];
 
     private readonly BLPoint $origin;
@@ -60,6 +59,12 @@ class Blend2DWalker implements SceneReader
         return array_values($this->missed);
     }
 
+    /** @return list<ImageException> why each image a picture compiled in this walk left out had no pixels */
+    public function refused(): array
+    {
+        return $this->refused;
+    }
+
     public function enter(Group $group): void
     {
         if ($this->leftOut > 0) {
@@ -67,7 +72,7 @@ class Blend2DWalker implements SceneReader
 
             return;
         }
-        if ($group->clip() !== null) {
+        if (! is_null($group->clip())) {
             $this->missed[Capability::CLIP_TO_PATH->value] = Capability::CLIP_TO_PATH;
             $this->leftOut = 1;
         }
@@ -80,7 +85,7 @@ class Blend2DWalker implements SceneReader
         }
         $this->save();
         $matrix = $group->transform();
-        if ($matrix !== null) {
+        if (! is_null($matrix)) {
             $this->transform(Blend2DCompiler::matrix($matrix));
         }
     }
@@ -101,11 +106,12 @@ class Blend2DWalker implements SceneReader
             return;
         }
         $compiled = $this->kept[$picture] ??= Blend2DCompiler::compile($picture);
+        array_push($this->refused, ...$compiled->takeRefused());
         if ($compiled->missed !== []) {
             $this->missed += $compiled->missed;
         }
         $context = $this->context;
-        foreach ($compiled->steps as $step) {
+        foreach ($compiled->steps as $index => $step) {
             switch ($step[0]) {
                 case Step::FILL_COLOR:
                     bl_context_set_fill_rule($context, $step[1]);
@@ -134,20 +140,22 @@ class Blend2DWalker implements SceneReader
                     break;
                 case Step::GLYPH_MASK_COLOR:
                 case Step::GLYPH_MASK_GRADIENT:
-                    $this->glyphMask($step[1], $step[2]);
+                    $this->glyphMask($compiled, $index, $step[1], $step[2]);
+                    break;
+                case Step::IMAGE:
+                    $this->image($step);
                     break;
             }
         }
     }
 
     /**
-     * Paints a glyph run from its coverage mask at the frame's scale. Under a pure translation at the frame's scale,
-     * the mask is placed at whole device pixels: directly with bl_context_fill_mask_d() in BL_FORMAT_A8 when the row
-     * stride is a multiple of four (which ext-blend2d requires for A8), and through a scratch PRGB32 image under
-     * BL_COMP_OP_DST_IN otherwise. Under any other transform, the scratch image is blitted under the context's own
-     * transform.
+     * Paints a glyph run from the Blend2D image kept on $compiled for this step and scale. Under a pure translation at
+     * the frame's scale, the mask lands on whole device pixels (with bl_context_fill_mask_d() for aligned A8 masks or
+     * bl_context_blit_image_i() for baked PRGB32 masks). Under any other transform, the baked PRGB32 image is blitted
+     * under the context's own transform.
      */
-    private function glyphMask(GlyphRun $run, int|BLGradientCore $style): void
+    private function glyphMask(Blend2DPicture $compiled, int $index, GlyphRun $run, int|BLGradientCore $style): void
     {
         $matrix = null;
         bl_context_get_final_transform($this->context, $matrix);
@@ -156,92 +164,76 @@ class Blend2DWalker implements SceneReader
             && abs($matrix->m01) < 1e-9
             && abs($matrix->m10) < 1e-9;
 
-        if ($upright) {
-            $mask = $run->mask($this->scale, MaskDepth::ONE_BYTE);
-            if (is_null($mask) || $mask->width === 0 || $mask->height === 0) {
-                return;
-            }
-            if ($mask->stride % 4 === 0) {
-                $image = new BLImageCore();
-                $address = $mask->address;
-                bl_image_init_as_from_data($image, $mask->width, $mask->height, BL_FORMAT_A8, $address, $mask->stride, BL_DATA_ACCESS_READ) === BL_SUCCESS
-                    || throw new EngineException("Blend2D could not wrap a {$mask->width}x{$mask->height} glyph mask.");
-                $this->held[] = $mask;
-                $this->held[] = $image;
-                $tx = floor($matrix->m20 + 0.5);
-                $ty = floor($matrix->m21 + 0.5);
-                $origin = new BLPoint($tx + $mask->left, $ty + $mask->top);
-                $this->save();
-                bl_context_apply_transform_op($this->context, BL_TRANSFORM_OP_RESET, null);
-                if (is_int($style)) {
-                    bl_context_fill_mask_d_rgba32($this->context, $origin, $image, null, $style);
-                } else {
-                    $gradient = new BLGradientCore();
-                    bl_gradient_init_weak($gradient, $style);
-                    bl_gradient_apply_transform_op($gradient, BL_TRANSFORM_OP_ASSIGN, new BLMatrix2D($this->scale, 0.0, 0.0, $this->scale, $tx, $ty));
-                    $this->held[] = $gradient;
-                    bl_context_fill_mask_d_ext($this->context, $origin, $image, null, $gradient);
-                }
-                $this->restore();
-
-                return;
-            }
-        }
-
-        $mask = $run->mask($this->scale, MaskDepth::FOUR_BYTES);
-        if (is_null($mask) || $mask->width === 0 || $mask->height === 0) {
+        $cached = $compiled->mask($index, $run, $style, $this->scale, $upright);
+        if (is_null($cached)) {
             return;
         }
-        $maskImage = new BLImageCore();
-        $address = $mask->address;
-        bl_image_init_as_from_data($maskImage, $mask->width, $mask->height, BL_FORMAT_PRGB32, $address, $mask->stride, BL_DATA_ACCESS_READ) === BL_SUCCESS
-            || throw new EngineException("Blend2D could not wrap a {$mask->width}x{$mask->height} glyph mask.");
-        $scratch = new BLImageCore();
-        bl_image_init_as($scratch, $mask->width, $mask->height, BL_FORMAT_PRGB32) === BL_SUCCESS
-            || throw new EngineException("Blend2D could not allocate a {$mask->width}x{$mask->height} scratch image for a glyph mask.");
-        $sc = new BLContextCore();
-        bl_context_init_as($sc, $scratch, null) === BL_SUCCESS
-            || throw new EngineException('Blend2D could not start a scratch context for a glyph mask.');
-        try {
-            bl_context_clear_all($sc);
-            if (is_int($style)) {
-                bl_context_fill_rect_i_rgba32($sc, new BLRectI(0, 0, $mask->width, $mask->height), $style);
-            } else {
-                bl_context_apply_transform_op($sc, BL_TRANSFORM_OP_TRANSLATE, [(float) -$mask->left, (float) -$mask->top]);
-                bl_context_apply_transform_op($sc, BL_TRANSFORM_OP_SCALE, [$this->scale, $this->scale]);
-                bl_context_fill_rect_d_ext(
-                    $sc,
-                    new BLRect($mask->left / $this->scale, $mask->top / $this->scale, $mask->width / $this->scale, $mask->height / $this->scale),
-                    $style,
-                );
-                bl_context_apply_transform_op($sc, BL_TRANSFORM_OP_RESET, null);
-            }
-            bl_context_set_comp_op($sc, BL_COMP_OP_DST_IN);
-            $pattern = new BLPatternCore();
-            bl_pattern_init_as($pattern, $maskImage, null, BL_EXTEND_MODE_PAD, null) === BL_SUCCESS
-                || throw new EngineException('Blend2D could not make a pattern for a glyph mask.');
-            bl_context_fill_rect_i_ext($sc, new BLRectI(0, 0, $mask->width, $mask->height), $pattern);
-        } finally {
-            bl_context_end($sc);
-            bl_context_destroy($sc);
-        }
-        $this->held[] = $scratch;
 
-        if ($upright) {
-            $ox = (int) floor($matrix->m20 + 0.5) + $mask->left;
-            $oy = (int) floor($matrix->m21 + 0.5) + $mask->top;
+        if ($cached[0] === 'a8') {
+            [, $mask, $image] = $cached;
+            $this->held[] = $mask;
+            $this->held[] = $image;
+            $tx = floor($matrix->m20 + 0.5);
+            $ty = floor($matrix->m21 + 0.5);
+            $origin = new BLPoint($tx + $mask->left, $ty + $mask->top);
             $this->save();
             bl_context_apply_transform_op($this->context, BL_TRANSFORM_OP_RESET, null);
-            bl_context_blit_image_i($this->context, new BLPointI($ox, $oy), $scratch, null);
+            if (is_int($style)) {
+                bl_context_fill_mask_d_rgba32($this->context, $origin, $image, null, $style);
+            } else {
+                $gradient = new BLGradientCore();
+                bl_gradient_init_weak($gradient, $style);
+                bl_gradient_apply_transform_op($gradient, BL_TRANSFORM_OP_ASSIGN, new BLMatrix2D($this->scale, 0.0, 0.0, $this->scale, $tx, $ty));
+                $this->held[] = $gradient;
+                bl_context_fill_mask_d_ext($this->context, $origin, $image, null, $gradient);
+            }
+            $this->restore();
+
+            return;
+        }
+
+        [, $left, $top, $width, $height, $painted] = $cached;
+        $this->held[] = $painted;
+        if ($upright) {
+            $ox = (int) floor($matrix->m20 + 0.5) + $left;
+            $oy = (int) floor($matrix->m21 + 0.5) + $top;
+            $this->save();
+            bl_context_apply_transform_op($this->context, BL_TRANSFORM_OP_RESET, null);
+            bl_context_blit_image_i($this->context, new BLPointI($ox, $oy), $painted, null);
             $this->restore();
         } else {
             bl_context_blit_scaled_image_d(
                 $this->context,
-                new BLRect($mask->left / $this->scale, $mask->top / $this->scale, $mask->width / $this->scale, $mask->height / $this->scale),
-                $scratch,
+                new BLRect($left / $this->scale, $top / $this->scale, $width / $this->scale, $height / $this->scale),
+                $painted,
                 null,
             );
         }
+    }
+
+    /**
+     * Blits an image, or a part of it, with its first pixel at the origin, under the context's own transform. Where
+     * that makes one pixel of the image one pixel of the frame, it is laid from a whole pixel. The opacity and the
+     * pattern quality are the context's, put back by its restore.
+     */
+    private function image(array $step): void
+    {
+        [, $image, $pixels, $rect, $area, $opacity, $quality] = $step;
+        $this->held[] = $image;
+        $this->held[] = $pixels;
+        $matrix = null;
+        bl_context_get_final_transform($this->context, $matrix);
+        $this->save();
+        if (abs($matrix->m00 - 1.0) < 1e-9 && abs($matrix->m11 - 1.0) < 1e-9 && abs($matrix->m01) < 1e-9 && abs($matrix->m10) < 1e-9) {
+            bl_context_apply_transform_op($this->context, BL_TRANSFORM_OP_RESET, null);
+            $rect = new BLRect(floor($matrix->m20 + 0.5), floor($matrix->m21 + 0.5), $rect->w, $rect->h);
+        }
+        bl_context_set_global_alpha($this->context, $opacity);
+        if (! is_null($quality)) {
+            bl_context_set_hint($this->context, BL_CONTEXT_HINT_PATTERN_QUALITY, $quality);
+        }
+        bl_context_blit_scaled_image_d($this->context, $rect, $image, $area);
+        $this->restore();
     }
 
     /** The stroke settings a stroke step carries after its path and paint. */

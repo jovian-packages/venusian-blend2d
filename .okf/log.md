@@ -1,7 +1,16 @@
 # Log
 
+## 2026-12-07
+
+* Image files: `Blend2DImageDecoder`, topside's `ImageDecoder`, registered as `blend2d` on `images.decoders`. `DecoderTest.php`, new, 9 tests. 125 passed on PHP 8.4 NTS and ZTS on macOS arm64 and 8.4 NTS on Linux x86_64; each of 6 breaks fails it. [decoder](architecture/decoder.md)
+* Fixed: an image whose pixels are refused with an `ImageException` is left out and reported, and the rest of the frame is drawn; the exception dropped the frame. `ImagesTest.php` gains 2 tests, which failed before. 116 passed on PHP 8.4 NTS and ZTS on macOS arm64 and 8.4 NTS on Linux x86_64, with topside 204ec2f; each of 5 breaks fails it. [engine](architecture/engine.md)
+* Images: `Blend2DEngine` implements `ImageEngine` (`IMAGES`, `TRANSFORMS` and `SAMPLING` true, `SIZE` false) and `Blend2DCompiler` implements `ImageReader`: a read-only `BL_FORMAT_PRGB32` image over the image's own pixels, kept with the compiled picture and blitted under the transform with its part, opacity and sampling, from a whole pixel at its own size. `ImagesTest.php`, new, 31 tests. 114 passed on PHP 8.4 NTS and ZTS on macOS arm64 and 8.4 NTS on Linux x86_64, with topside 5bc17f9; each of 8 breaks fails it. [engine](architecture/engine.md)
+* `tests/Support/fonts.php` uses no FFI and none of topside's `php` drivers' memory: the fixtures' bytes are in a Blend2D array. It names the line breaker and text orderer typesetting asks for. 83 passed on PHP 8.4 NTS and ZTS. [testing](runbooks/testing.md)
+
 ## 2026-12-05
 
+* `README.md` says how a glyph run is drawn: from its outline as a path, never by glyph number, and a face with no outlines from its mask, as an A8 image or through a premultiplied image under `BL_COMP_OP_DST_IN`, kept by frame scale. `SECURITY.md` says what is read of a run: its outline by `PathMemory`'s addresses and its mask at the address, size and stride its `GlyphMask` states, trusted, the mask kept with the image over it. [engine](architecture/engine.md)
+* Kept glyph masks on `Blend2DPicture` by step and frame scale: `Blend2DPicture::mask()` caches the `BL_FORMAT_A8` image (for 4-byte-aligned upright draws) and the `BL_COMP_OP_DST_IN`-baked `BL_FORMAT_PRGB32` image (for unaligned or transformed draws) so subsequent frames never re-call `GlyphRun::mask()` or rebuild Blend2D images; added direct `GlyphReader` compiler test and cross-frame mask reuse test. 83 passed (301 assertions) on both PHP 8.4 NTS and ZTS; disabling mask caching fails `GlyphsTest`. [engine](architecture/engine.md)
 * Stage 5 typography: `Blend2DEngine` implements `GlyphEngine` (`RUNS` and `MASKS` true) and `Blend2DCompiler` implements `GlyphReader`. Outline runs compile once to `BLPath` (avoiding Blend2D 0.21.3's unimplemented point-matched composite handling in `otglyf.cpp:536` and per-draw outline extraction). Outline-less runs draw through masks: zero-copy `BL_FORMAT_A8` + `bl_context_fill_mask_d_*` when upright with 4-byte-aligned stride (`ext-blend2d/src/manual_data.c:535-538`), and `MaskDepth::FOUR_BYTES` + `BL_COMP_OP_DST_IN` scratch `BL_FORMAT_PRGB32` image when unaligned or transformed, snapping upright translations to whole device pixels and keeping owners alive past `bl_context_end()` for multithreaded draws. 82 passed on PHP 8.4 ZTS; breaking upright snap fails `GlyphsTest`. [engine](architecture/engine.md)
 
 ## 2026-12-03

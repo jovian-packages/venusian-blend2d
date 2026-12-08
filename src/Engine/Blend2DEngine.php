@@ -12,18 +12,21 @@ use Surface\Contracts\Graphics\Picture;
 use Surface\Contracts\Engines\Capability;
 use Surface\Contracts\Engines\FrameHolds;
 use Surface\Contracts\Engines\GlyphEngine;
+use Surface\Contracts\Engines\ImageEngine;
 use Surface\Contracts\Engines\FrameOutcome;
 use Surface\Engines\RenderingEngineAdapter;
 use Surface\Contracts\Engines\DrawingSurface;
 use Surface\Contracts\Engines\EngineException;
+use Surface\Contracts\Images\ImageException;
 use Surface\Contracts\Engines\GlyphCapability;
+use Surface\Contracts\Engines\ImageCapability;
 
 /**
  * Blend2D as an engine: it draws on the CPU, each instruction as it reads it, into an image of its own or into
  * premultiplied B, G, R, A memory a surface lends. A frame asks the engine for nothing but the settings of its
  * rendering contexts.
  */
-class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine
+class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine, ImageEngine
 {
     private readonly BLContextCreateInfo $createInfo;
 
@@ -65,6 +68,15 @@ class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine
     {
         return match ($capability) {
             GlyphCapability::RUNS, GlyphCapability::MASKS => true,
+        };
+    }
+
+    /** Blend2D wraps no image past 65,535 pixels a side, or past 2 GB of rows. */
+    public function supportsImages(ImageCapability $capability): bool
+    {
+        return match ($capability) {
+            ImageCapability::IMAGES, ImageCapability::TRANSFORMS, ImageCapability::SAMPLING => true,
+            ImageCapability::SIZE => false,
         };
     }
 
@@ -140,6 +152,7 @@ class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine
             $frame->end($context);
         }
 
+        $this->reportRefused($walker->refused());
         $missed = $walker->missed();
         foreach ($missed as $capability) {
             $this->missed($capability);
@@ -147,6 +160,18 @@ class Blend2DEngine extends RenderingEngineAdapter implements GlyphEngine
         [$width, $height] = $frame->size();
 
         return new FrameResponse($frame, FrameOutcome::DRAWN, [[0, 0, $width, $height]], $missed);
+    }
+
+    /**
+     * Reports each image left out because its pixels could not be had.
+     *
+     * @param list<ImageException> $refused
+     */
+    public function reportRefused(array $refused): void
+    {
+        foreach ($refused as $failure) {
+            $this->report("The blend2d engine leaves out an image: {$failure->getMessage()}", $failure);
+        }
     }
 
     /**

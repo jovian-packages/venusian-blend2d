@@ -5,7 +5,7 @@ description: The blend2d engine - what it makes of a request, what it keeps, the
 resource: src/Engine/
 tags: [blend2d, engines]
 status: draft
-generated: { by: claude-opus/5.5, at: 2026-12-03T06:46:18Z }
+generated: { by: claude-opus/5.5, at: 2026-12-08T04:27:26Z }
 sources:
   - id: engine
     resource: src/Engine/
@@ -25,12 +25,12 @@ sources:
 
 | Class | What it is |
 |---|---|
-| `Blend2DEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine`; registered as `blend2d` on topside's `EngineManager`, and `name()` answers that; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
+| `Blend2DEngine` | extends topside's `RenderingEngineAdapter` and implements `GlyphEngine` and `ImageEngine`; registered as `blend2d` on topside's `EngineManager`, and `name()` answers that; gives and takes `PixelMemory`; makes frames on a surface and keeps none of them, executes requests, keeps each compiled picture; a missed capability goes to the adapter's `missed()`, which sends `CapabilityMissing` once for each[^engine] |
 | `Blend2DFrame` | one `BL_FORMAT_PRGB32` image, of Blend2D's own memory or of lent memory; gives `PixelMemory` in `FormatSpec::bgra8Premultiplied()` at one address for its life, or the straight RGBA copy it keeps beside its own image |
 | `Blend2DConverted` | a frame's straight RGBA copy: a byte array Blend2D allocates and the pixel converter that fills it from the image; the owner of the `PixelMemory` the frame gives for it |
-| `Blend2DWalker` | topside's `SceneReader`: groups, and the steps of each picture, including glyph masks held alive until the context ends |
-| `Blend2DCompiler` | topside's `PictureReader` and `GlyphReader`: one picture into `Blend2DPicture` |
-| `Blend2DPicture`, `Step` | a picture's steps and the capabilities it missed |
+| `Blend2DWalker` | topside's `SceneReader`: groups, and the steps of each picture, including glyph masks and images, held alive until the context ends |
+| `Blend2DCompiler` | topside's `PictureReader`, `GlyphReader` and `ImageReader`: one picture into `Blend2DPicture` |
+| `Blend2DPicture`, `Step` | a picture's steps, the capabilities it missed, and the Blend2D mask images kept by step and frame scale |
 
 # A frame
 
@@ -55,9 +55,21 @@ A group saves the context around what is under it. A picture saves it only when 
 | caps | `BL_STROKE_CAP_BUTT`, `_ROUND`, `_SQUARE` |
 | joins | `BL_STROKE_JOIN_MITER_BEVEL` (a miter cut to a bevel past the limit), `_ROUND`, `_BEVEL`; `bl_context_set_stroke_miter_limit` |
 | save, restore, transforms | the context's own; `BL_TRANSFORM_OP_TRANSFORM` |
-| glyph runs | outlines compiled once to `BLPath` via `blphp_path_append_segments` (not `bl_context_fill_glyph_run_d`, whose bundled `otglyf.cpp:536` leaves point-matched composite glyphs unimplemented and re-extracts outlines every draw); runs without outlines draw through coverage masks (`BL_FORMAT_A8` with `bl_context_fill_mask_d_*` when upright at a 4-byte-aligned stride, else `MaskDepth::FOUR_BYTES` composited via `BL_COMP_OP_DST_IN` on a scratch `BL_FORMAT_PRGB32` image, snapped to whole device pixels when upright; mask and scratch owners held until after `bl_context_end`) |
+| glyph runs | outlines compiled once to `BLPath` via `blphp_path_append_segments` (not `bl_context_fill_glyph_run_d`, whose bundled `otglyf.cpp:536` leaves point-matched composite glyphs unimplemented and re-extracts outlines every draw); runs without outlines draw through coverage masks kept on `Blend2DPicture` by step and frame scale (`BL_FORMAT_A8` with `bl_context_fill_mask_d_*` when upright at a 4-byte-aligned stride, else `MaskDepth::FOUR_BYTES` baked once with `BL_COMP_OP_DST_IN` into a kept `BL_FORMAT_PRGB32` image, snapped to whole device pixels when upright; mask and painted image owners held until after `bl_context_end`) |
+| images | `bl_image_init_as_from_data` over the image's pixels where they lie, when the picture is compiled; `bl_context_blit_scaled_image_d` under the context's transform, with its image area for a part; see [Images](#images) |
 
 An outline's segments are in memory (`Surface\NutsAndBolts\PathMemory`: a kind byte each, then their doubles). Blend2D stores a path another way, one command and one vertex a point with its own command codes, and a close with a vertex, and its C API (`core/path.h`) has no call that takes segments of several kinds at once: `bl_path_poly_to` takes line points only, `bl_path_add_geometry` whole shapes and polylines, and `bl_path_modify_op` hands out the path's memory to be written in C.[^bundled] ext-blend2d's helper writes it there. No segment is a PHP value.
+
+# Images
+
+The compiler asks an image for `FormatSpec::bgra8Premultiplied()` once, when its picture is first met, and wraps that memory read-only in a `BL_FORMAT_PRGB32` image; the step holds both, and nothing is copied. An image's first pixel is at the origin and one pixel of it is one drawing unit. Where the transform makes one pixel of the image one pixel of the frame, it is laid from a whole pixel, the offset rounded. The opacity is `bl_context_set_global_alpha` and the sampling `BL_CONTEXT_HINT_PATTERN_QUALITY`, left as the context has it (bilinear) when none is asked; the context's restore puts both back. A part is the blit's image area: its fetcher is given the area's first pixel and size and no other (`raster/renderfetchdata_p.h` lines 147 to 158), and past an edge it reflects (`raster/rastercontext_p.h` line 51), so no pixel outside the part is read.[^bundled]
+
+| `ImageCapability` | Case | Evidence |
+|---|---|---|
+| `IMAGES` | has the call | an image whose pixels come back null is left out and named by this one; one whose pixels are refused with an `ImageException` is left out and reported through the adapter's `report()`, once when its picture is compiled, and nothing is missed |
+| `TRANSFORMS` | has the call | `bl_context_blit_scaled_image_d` under any transform |
+| `SAMPLING` | has the call | `BL_PATTERN_QUALITY_NEAREST`, `BL_PATTERN_QUALITY_BILINEAR` |
+| `SIZE` | lacks it | Blend2D wraps no image past 65,535 pixels a side, or whose rows pass 2 GB (`core/image.cpp` lines 73 to 90); such an image is left out, its parts with it |
 
 # Capabilities
 
